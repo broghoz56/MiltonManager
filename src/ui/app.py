@@ -46,6 +46,7 @@ class MiltonManagerApp(ctk.CTk):
 
         self.nav_buttons = []
         self.active_button = None
+        self.current_page = None
 
         ctk.set_appearance_mode("dark")
 
@@ -127,6 +128,7 @@ class MiltonManagerApp(ctk.CTk):
             config=self.config,
             logger=self.logger,
             database=self.database,
+            on_transactions_changed=self.refresh_visible_finance_page,
         )
 
         self.show_home()
@@ -403,6 +405,17 @@ class MiltonManagerApp(ctk.CTk):
             else:
                 widget.destroy()
 
+    def refresh_visible_finance_page(self):
+        """Обновляет открытую финансовую страницу после автооперации."""
+        page = self.current_page
+        if page is None or not page.winfo_exists():
+            return
+        for method_name in ("refresh_dashboard", "refresh_transactions", "refresh_analytics"):
+            method = getattr(page, method_name, None)
+            if callable(method):
+                method()
+                break
+
     def show_home(self):
         self.set_active_button(self.home_button)
         self.clear_content()
@@ -417,6 +430,7 @@ class MiltonManagerApp(ctk.CTk):
             fill="both",
             expand=True,
         )
+        self.current_page = dashboard
 
     def show_transaction_history(self):
         self.set_active_button(self.history_button)
@@ -430,6 +444,7 @@ class MiltonManagerApp(ctk.CTk):
             fill="both",
             expand=True,
         )
+        self.current_page = page
 
     def show_analytics(self):
         self.set_active_button(self.analytics_button)
@@ -443,6 +458,7 @@ class MiltonManagerApp(ctk.CTk):
             fill="both",
             expand=True,
         )
+        self.current_page = page
 
     def show_fishing(self):
         self.set_active_button(self.fishing_button)
@@ -481,6 +497,7 @@ class MiltonManagerApp(ctk.CTk):
             expand=True,
         )
         self.scanner_page.refresh_all_statuses()
+        self.current_page = self.scanner_page
 
     def find_game_window(self):
         self.set_active_button(self.search_button)

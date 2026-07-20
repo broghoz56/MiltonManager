@@ -27,12 +27,13 @@ from src.ui.theme import (
 class ScannerPage(ctk.CTkFrame):
     """Пассивный сканер GTA5RP без управления персонажем."""
 
-    def __init__(self, master, config, logger, database):
+    def __init__(self, master, config, logger, database, on_transactions_changed=None):
         super().__init__(master, fg_color=BACKGROUND, corner_radius=0)
 
         self.config = config
         self.logger = logger
         self.database = database
+        self.on_transactions_changed = on_transactions_changed
         self.capture_service = ScreenCapture()
         self.scanner_engine = ScannerEngine(database=database, logger=logger)
 
@@ -58,6 +59,13 @@ class ScannerPage(ctk.CTkFrame):
         # Наблюдение запускается само. Пользователю больше не нужно
         # нажимать тестовый снимок или запускать сканер после каждого входа.
         self.after(800, self.start_monitoring)
+
+    def _notify_transactions_changed(self):
+        if callable(self.on_transactions_changed):
+            try:
+                self.on_transactions_changed()
+            except Exception as error:
+                self.logger.error(f"Не удалось обновить интерфейс после автооперации: {error}")
 
     def create_header(self):
         header = ctk.CTkFrame(self, fg_color="transparent")
@@ -414,6 +422,7 @@ class ScannerPage(ctk.CTkFrame):
             self.ocr_operations.configure(
                 text=f"Автоматически добавлено операций: {self.auto_operations}"
             )
+            self._notify_transactions_changed()
         self.logger.info(f"Тестовый кадр GTA5RP сохранён: {path}")
 
     def _update_balance_status(self, snapshot=None):
@@ -675,6 +684,7 @@ class ScannerPage(ctk.CTkFrame):
             self.logger.info(
                 f"Фоновый сканер записал операций: {result.saved_count}"
             )
+            self._notify_transactions_changed()
         self._launch_pending_money_frame()
 
     def _launch_pending_money_frame(self):

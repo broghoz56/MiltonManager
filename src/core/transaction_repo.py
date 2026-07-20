@@ -8,6 +8,7 @@ class TransactionRepository:
         transaction_type,
         amount,
         description="",
+        source="manual",
     ):
         created_at = self.get_today_date()
 
@@ -21,9 +22,10 @@ class TransactionRepository:
                     transaction_type,
                     amount,
                     description,
-                    created_at
+                    created_at,
+                    source
                 )
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
                     category,
@@ -31,6 +33,7 @@ class TransactionRepository:
                     amount,
                     description,
                     created_at,
+                    source,
                 ),
             )
 
@@ -82,7 +85,7 @@ class TransactionRepository:
             cursor.execute(
                 """
                 SELECT id, category, transaction_type, amount,
-                       description, created_at
+                       description, created_at, source
                 FROM transactions
                 ORDER BY id DESC
                 LIMIT ?
@@ -97,7 +100,7 @@ class TransactionRepository:
             cursor.execute(
                 """
                 SELECT id, category, transaction_type, amount,
-                       description, created_at
+                       description, created_at, source
                 FROM transactions
                 ORDER BY id DESC
                 """

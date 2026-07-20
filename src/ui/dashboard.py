@@ -668,7 +668,9 @@ class Dashboard(ctk.CTkFrame):
                 amount,
                 description,
                 created_at,
+                *extra,
             ) = transaction
+            source = extra[0] if extra else "manual"
         except (TypeError, ValueError):
             return
 

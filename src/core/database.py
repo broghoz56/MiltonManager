@@ -42,7 +42,8 @@ class Database(
                     transaction_type TEXT NOT NULL,
                     amount REAL NOT NULL,
                     description TEXT DEFAULT '',
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'manual'
                 )
                 """
             )
@@ -93,6 +94,16 @@ class Database(
                 )
                 """
             )
+
+            # Миграция старых локальных баз: добавляем источник операции
+            # без удаления пользовательских данных.
+            columns = {
+                row[1] for row in cursor.execute("PRAGMA table_info(transactions)").fetchall()
+            }
+            if "source" not in columns:
+                cursor.execute(
+                    "ALTER TABLE transactions ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'"
+                )
 
             connection.commit()
 

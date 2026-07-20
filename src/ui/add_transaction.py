@@ -367,6 +367,7 @@ class AddTransactionWindow(ModalOverlay):
                 transaction_type=database_type,
                 amount=amount,
                 description=self.description_entry.get().strip(),
+                source="manual",
             )
 
         except ValueError as error:

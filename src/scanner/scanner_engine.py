@@ -82,6 +82,7 @@ class ScannerEngine:
                     transaction_type=event.transaction_type,
                     amount=event.amount,
                     description=event.description,
+                    source="auto",
                 )
                 if not transaction_id:
                     raise RuntimeError("SQLite не вернула ID операции")

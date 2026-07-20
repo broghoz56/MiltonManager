@@ -327,7 +327,9 @@ class TransactionHistory(ctk.CTkFrame):
                 amount,
                 description,
                 created_at,
+                *extra,
             ) = transaction
+            source = extra[0] if extra else "manual"
         except (TypeError, ValueError):
             return
 
@@ -366,8 +368,9 @@ class TransactionHistory(ctk.CTkFrame):
             amount_text = f"-{self.format_money(amount)}"
             amount_color = ERROR
 
+        source_label = "Авто" if source == "auto" else "Вручную"
         description_text = self.shorten_text(
-            description or "Без описания",
+            f"[{source_label}] {description or 'Без описания'}",
             self.MAX_DESCRIPTION_LENGTH,
         )
 
