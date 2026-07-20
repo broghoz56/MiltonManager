@@ -7,3 +7,8 @@ logs/
 *.db-wal
 .idea/
 .vscode/
+
+# Local database
+data/*.db
+data/*.db-shm
+data/*.db-wal
