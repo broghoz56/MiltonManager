@@ -1,0 +1,13 @@
+{
+    "project_name": "Milton Manager",
+    "version": "0.1.0",
+
+    "server": "Milton",
+
+    "screen_width": 1920,
+    "screen_height": 1080,
+
+    "scan_interval": 0.35,
+
+    "debug": true
+}
