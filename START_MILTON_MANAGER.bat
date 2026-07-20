@@ -1,12 +1,9 @@
 @echo off
-echo Milton Manager OCR AUTO BALANCE FIX 4
 setlocal
 cd /d "%~dp0"
 chcp 65001 >nul
-set "TESSDATA_PREFIX="
-set "TESSERACT_CMD="
-title Milton Manager OCR AUTO FIX 4 CLEAN
-echo Milton Manager OCR AUTO FIX 4 CLEAN
+title Milton Manager Scanner v2
+echo Milton Manager Scanner v2 - template recognition, no Tesseract
 if not exist ".venv\Scripts\python.exe" (
   echo Creating virtual environment...
   py -3 -m venv .venv 2>nul || python -m venv .venv

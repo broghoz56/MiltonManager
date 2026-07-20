@@ -253,14 +253,14 @@ class ScannerPage(ctk.CTkFrame):
 
         ctk.CTkLabel(
             title_row,
-            text="Автоматическое распознавание",
+            text="Scanner v2 • распознавание без Tesseract",
             text_color=TEXT,
             font=ctk.CTkFont(size=17, weight="bold"),
         ).pack(side="left")
 
         self.ocr_status = ctk.CTkLabel(
             title_row,
-            text="Проверка OCR...",
+            text="Проверка Scanner v2...",
             text_color=WARNING,
             font=ctk.CTkFont(size=12, weight="bold"),
         )
@@ -268,7 +268,7 @@ class ScannerPage(ctk.CTkFrame):
 
         self.ocr_text = ctk.CTkLabel(
             card,
-            text="Последний распознанный текст появится здесь.",
+            text="Последний считанный баланс появится здесь.",
             text_color=TEXT_MUTED,
             justify="left",
             anchor="w",
@@ -310,7 +310,7 @@ class ScannerPage(ctk.CTkFrame):
 
         self.install_ocr_button = ctk.CTkButton(
             bottom,
-            text="Установить OCR",
+            text="Tesseract не нужен",
             width=150,
             height=34,
             corner_radius=BUTTON_CORNER_RADIUS,
@@ -394,7 +394,7 @@ class ScannerPage(ctk.CTkFrame):
         self.ocr_diagnostic.configure(
             text=(
                 f"{result.diagnostic_text} Кадр игры: {path}. "
-                "Зоны: captures/ocr_debug."
+                "При ошибке: captures/player_balance_failed.png."
             ),
             text_color=SUCCESS if result.text else WARNING,
         )
@@ -403,8 +403,8 @@ class ScannerPage(ctk.CTkFrame):
         else:
             self.ocr_text.configure(
                 text=(
-                    "Кадр GTA5RP получен, но OCR не нашёл текста. "
-                    "Проверь изображения в captures/ocr_debug."
+                    "Кадр GTA5RP получен, но Scanner v2 не подтвердил баланс. "
+                    "Проверь captures/player_balance_failed.png."
                 ),
                 text_color=TEXT_MUTED,
             )
@@ -438,10 +438,10 @@ class ScannerPage(ctk.CTkFrame):
             text=self.scanner_engine.ocr.status_text,
             text_color=SUCCESS if ready else WARNING,
         )
-        if ready:
-            self.install_ocr_button.configure(text="OCR установлен", state="disabled")
-        else:
-            self.install_ocr_button.configure(text="Установить OCR", state="normal")
+        self.install_ocr_button.configure(
+            text="Tesseract не нужен",
+            state="disabled",
+        )
         return ready
 
     def install_ocr(self):
@@ -474,7 +474,7 @@ class ScannerPage(ctk.CTkFrame):
             self.ocr_status.configure(text="OCR готов", text_color=SUCCESS)
             return
 
-        self.install_ocr_button.configure(text="Установить OCR", state="normal")
+        self.install_ocr_button.configure(text="Tesseract не нужен", state="normal")
         if error_text:
             self.ocr_status.configure(text=f"Ошибка установки: {error_text}", text_color=ERROR)
         elif return_code != 0:
@@ -608,7 +608,7 @@ class ScannerPage(ctk.CTkFrame):
                             pass
                     self.pending_money_frame = image.copy()
                 else:
-                    # Пока Tesseract занят, сохраняем самый свежий обычный кадр.
+                    # Пока обработчик занят, сохраняем самый свежий обычный кадр.
                     # Раньше такие кадры полностью терялись, поэтому после первого
                     # запуска баланс мог обновиться только кнопкой тестового снимка.
                     if self.pending_latest_frame is not None:

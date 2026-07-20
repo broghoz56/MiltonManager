@@ -1,4 +1,4 @@
-"""Связка зон интерфейса, OCR, парсера и записи операций."""
+"""Milton Scanner v2: баланс HUD -> подтверждение -> операции в SQLite."""
 from __future__ import annotations
 
 import hashlib
@@ -6,14 +6,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-import cv2
-import numpy as np
-
-from src.scanner.money_parser import MoneyEvent, MoneyParser
-from src.scanner.balance_parser import BalanceParser, BalanceSnapshot
-from src.scanner.notification_regions import (
-    DEFAULT_REGIONS, BALANCE_REGIONS, BANK_REGION, OPERATIONS_REGION
-)
+from src.scanner.balance_parser import BalanceSnapshot
+from src.scanner.money_parser import MoneyEvent
+from src.scanner.notification_regions import BALANCE_REGION
 from src.scanner.ocr_engine import OCREngine
 
 
@@ -38,58 +33,41 @@ class ScanResult:
 
 
 class ScannerEngine:
+    """Быстрый сканер без Tesseract и языковых файлов."""
+
     def __init__(self, database, logger, duplicate_ttl: int = 25, debug_dir="captures"):
         self.database = database
         self.logger = logger
         self.ocr = OCREngine()
-        self.parser = MoneyParser()
-        self.balance_parser = BalanceParser()
-        self.last_balance_candidate = None
-        self.balance_confirmations = 0
-        self.last_save_error = ""
-        self.duplicate_ttl = duplicate_ttl
-        self.recent_events: dict[str, float] = {}
-        self.region_signatures: dict[str, np.ndarray] = {}
-        self.change_threshold = 3.0
-        self.process_count = 0
-        self.last_balance_scan = 0.0
-        self.balance_scan_interval = 2.0
-        self.force_ocr_every = 4
         self.debug_dir = Path(debug_dir)
         self.debug_dir.mkdir(parents=True, exist_ok=True)
+
+        self.balance_scan_interval = 0.75
+        self.last_balance_scan = 0.0
+        self.candidate: tuple[int, int] | None = None  # cash, bank
+        self.candidate_hits = 0
+        self.required_confirmations = 2
+        self.confirmed: tuple[int, int] | None = None
+
+        self.duplicate_ttl = duplicate_ttl
+        self.recent_events: dict[str, float] = {}
+        self.last_save_error = ""
 
     @property
     def available(self) -> bool:
         return self.ocr.available
 
-    def _event_key(self, event: MoneyEvent) -> str:
-        payload = (
-            f"{event.transaction_type}|{event.amount:.2f}|{event.category}"
-        )
+    @staticmethod
+    def _event_key(event: MoneyEvent) -> str:
+        payload = f"{event.transaction_type}|{event.amount:.2f}|{event.category}|{event.description}"
         return hashlib.sha1(payload.encode("utf-8")).hexdigest()
 
     def _is_duplicate(self, event: MoneyEvent, now: float) -> bool:
-        expired = [k for k, ts in self.recent_events.items() if now - ts > self.duplicate_ttl]
+        expired = [key for key, timestamp in self.recent_events.items()
+                   if now - timestamp > self.duplicate_ttl]
         for key in expired:
             self.recent_events.pop(key, None)
         return self._event_key(event) in self.recent_events
-
-    def _remember_event(self, event: MoneyEvent, now: float) -> None:
-        self.recent_events[self._event_key(event)] = now
-
-    @staticmethod
-    def _signature(image) -> np.ndarray:
-        gray = cv2.cvtColor(np.array(image.convert("RGB")), cv2.COLOR_RGB2GRAY)
-        return cv2.resize(gray, (48, 24), interpolation=cv2.INTER_AREA)
-
-    def _region_changed(self, name: str, image) -> bool:
-        current = self._signature(image)
-        previous = self.region_signatures.get(name)
-        self.region_signatures[name] = current
-        if previous is None:
-            return True
-        difference = float(np.mean(cv2.absdiff(current, previous)))
-        return difference >= self.change_threshold
 
     def _save_events(self, events: list[MoneyEvent]) -> int:
         now = time.monotonic()
@@ -106,174 +84,231 @@ class ScannerEngine:
                     description=event.description,
                 )
                 if not transaction_id:
-                    raise RuntimeError("SQLite не вернула ID добавленной операции")
-                self._remember_event(event, now)
+                    raise RuntimeError("SQLite не вернула ID операции")
+                self.recent_events[self._event_key(event)] = now
                 saved += 1
+                sign = {"income": "+", "expense": "-", "transfer": "⇄"}.get(
+                    event.transaction_type, "•"
+                )
+                self.logger.info(
+                    f"Scanner v2 добавил операцию: {sign}{event.amount:.0f}$ • "
+                    f"{event.description}"
+                )
             except Exception as error:
                 self.last_save_error = str(error)
-                self.logger.error(f"OCR не смог записать операцию в БД: {error}")
-                continue
-            sign = {"income": "+", "expense": "-", "transfer": "⇄"}.get(
-                event.transaction_type, "•"
-            )
-            self.logger.info(
-                f"OCR добавил операцию: {sign}{event.amount:.0f}, "
-                f"{event.category}, {event.source_text}"
-            )
+                self.logger.error(f"Scanner v2 не смог записать операцию: {error}")
         return saved
 
-    def _save_debug_crop(self, region_name: str, crop) -> str:
-        path = self.debug_dir / f"{region_name}.png"
+    def _save_failed_crop(self, crop) -> str:
+        path = self.debug_dir / "player_balance_failed.png"
         try:
             crop.save(path, format="PNG")
             return str(path)
         except OSError as error:
-            self.logger.error(f"Не удалось сохранить область OCR {region_name}: {error}")
+            self.logger.error(f"Не удалось сохранить диагностический кадр: {error}")
             return ""
 
-
-    def has_money_signal(self, image) -> bool:
-        """Быстрая проверка полного кадра без запуска Tesseract."""
-        return (
-            self.ocr.has_bank_signal(BANK_REGION.crop(image))
-            or self.ocr.has_operations_signal(OPERATIONS_REGION.crop(image))
-        )
-
-    def _read_balance(self, image) -> BalanceSnapshot | None:
-        texts = []
-        for region in BALANCE_REGIONS:
-            crop = region.crop(image)
-            self._save_debug_crop(region.name, crop)
-            text = self.ocr.read_balance_region(crop)
-            if text:
-                texts.append(text)
-        if not texts:
-            self.logger.warning(f"OCR баланса: текст не распознан. {self.ocr.last_error or ''}")
+    @staticmethod
+    def _safe_delta(old: int, new: int) -> int | None:
+        delta = new - old
+        if delta == 0:
+            return 0
+        if abs(delta) > 1_000_000_000:
             return None
-        raw_text = "\n".join(texts)
-        snapshot = self.balance_parser.parse(raw_text)
-        self.logger.info(f"OCR баланса: {raw_text.replace(chr(10), ' | ')}")
-        # Не сохраняем частичное или явно ошибочное чтение.
-        if snapshot.cash is None or snapshot.bank is None:
-            self.logger.warning(f"OCR баланса дал неполный результат: cash={snapshot.cash}, bank={snapshot.bank}")
+        # Защита от типичной ошибки выпадения/добавления нуля.
+        if old > 0 and (new == old * 10 or old == new * 10):
             return None
-        if not (0 < snapshot.cash <= 10_000_000_000 and 0 < snapshot.bank <= 10_000_000_000):
-            return None
+        return delta
 
-        # Защита от типичной ошибки игрового OCR: выпадение последнего нуля.
-        # Например, постоянные 4000 наличных один режим может прочитать как 400.
-        # Не даём одиночному ошибочному кадру перезаписать уже подтверждённый
-        # баланс, если новое значение отличается ровно в 10 раз.
-        previous = self.database.get_player_balance() or {}
-        previous_cash = previous.get("cash")
-        previous_bank = previous.get("bank")
-        cash = snapshot.cash
-        bank = snapshot.bank
-        if previous_cash and (cash * 10 == previous_cash or previous_cash * 10 == cash):
+    def _events_from_change(
+        self,
+        old_cash: int,
+        old_bank: int,
+        new_cash: int,
+        new_bank: int,
+    ) -> list[MoneyEvent]:
+        cash_delta = self._safe_delta(old_cash, new_cash)
+        bank_delta = self._safe_delta(old_bank, new_bank)
+        if cash_delta is None or bank_delta is None:
             self.logger.warning(
-                f"OCR наличных дал подозрительное значение {cash:.0f}; "
-                f"сохраняю подтверждённое {previous_cash:.0f}"
+                "Scanner v2 отклонил подозрительное изменение баланса: "
+                f"наличные {old_cash}->{new_cash}, карта {old_bank}->{new_bank}"
             )
-            cash = float(previous_cash)
-        if previous_bank and (bank * 10 == previous_bank or previous_bank * 10 == bank):
-            self.logger.warning(
-                f"OCR карты дал подозрительное значение {bank:.0f}; "
-                f"сохраняю подтверждённое {previous_bank:.0f}"
+            return []
+
+        if cash_delta == 0 and bank_delta == 0:
+            return []
+
+        # Перемещение одной суммы между наличными и картой — не доход и не расход.
+        if cash_delta and bank_delta and cash_delta == -bank_delta:
+            direction = (
+                "наличные → карта" if cash_delta < 0 else "карта → наличные"
             )
-            bank = float(previous_bank)
-        snapshot = BalanceSnapshot(cash=cash, bank=bank)
-        self.database.save_player_balance(snapshot.cash, snapshot.bank)
-        self.logger.info(f"Баланс сохранён в БД: карта={snapshot.bank:.0f}, наличные={snapshot.cash:.0f}")
-        self.last_balance_candidate = (snapshot.cash, snapshot.bank)
-        self.balance_confirmations = 1
-        return snapshot
-
-    def process(self, image, force: bool = False) -> ScanResult:
-        """Обрабатывает полный кадр GTA5RP без пропуска коротких уведомлений.
-
-        Главная ошибка старой версии: Tesseract запускался на каждом пустом кадре
-        и занимал 6–12 секунд. Пока он был занят, новые уведомления отбрасывались.
-        Теперь сначала выполняется быстрая цветовая проверка (миллисекунды), а OCR
-        запускается только когда в зоне действительно появился денежный значок.
-        """
-        self.process_count += 1
-        region_results: list[RegionResult] = []
-        for region in DEFAULT_REGIONS:
-            region_results.append(RegionResult(
-                name=region.name, label=region.label, text='', changed=True,
-                saved_count=0, image_path=''
-            ))
-
-        bank_crop = BANK_REGION.crop(image)
-        operations_crop = OPERATIONS_REGION.crop(image)
-
-        bank_signal = self.ocr.has_bank_signal(bank_crop)
-        operations_signal = self.ocr.has_operations_signal(operations_crop)
-
-        bank_text = self.ocr.read_bank_crop(bank_crop) if bank_signal else ''
-        operations_text = self.ocr.read_operations_crop(operations_crop) if operations_signal else ''
-
-        bank_raw = self.parser.parse(bank_text) if bank_text else []
-        bank_events = [
-            event for event in self.parser.collapse_bank_transfers(bank_raw)
-            if event.transaction_type == 'transfer'
-        ]
-        operation_events = self.parser.parse(operations_text) if operations_text else []
-        operation_events = [
-            event for event in operation_events
-            if event.transaction_type in ('income', 'expense')
-        ]
+            amount = abs(cash_delta)
+            return [MoneyEvent(
+                transaction_type="transfer",
+                amount=float(amount),
+                category="Банк",
+                description=f"Авто Scanner v2: перевод {direction}",
+                source_text=(
+                    f"cash {old_cash}->{new_cash}; bank {old_bank}->{new_bank}"
+                ),
+            )]
 
         events: list[MoneyEvent] = []
-        seen: set[tuple[str, float, str]] = set()
-        for event in bank_events + operation_events:
-            key = (event.transaction_type, event.amount, event.category)
-            if key not in seen:
-                seen.add(key)
-                events.append(event)
+        for account, delta in (("наличные", cash_delta), ("карта", bank_delta)):
+            if not delta:
+                continue
+            transaction_type = "income" if delta > 0 else "expense"
+            amount = abs(delta)
+            events.append(MoneyEvent(
+                transaction_type=transaction_type,
+                amount=float(amount),
+                category="Другое",
+                description=(
+                    f"Авто Scanner v2: изменение счёта «{account}» "
+                    f"({'доход' if delta > 0 else 'расход'})"
+                ),
+                source_text=f"{account}: {delta:+d}$",
+            ))
+        return events
 
-        total_saved = self._save_events(events) if events else 0
+    def has_money_signal(self, _image) -> bool:
+        # Распознавание шаблонов занимает миллисекунды, приоритетный кадр не нужен.
+        return False
 
-        # Баланс читаем редко либо сразу после денежного события. Так постоянный
-        # HUD не блокирует распознавание коротких уведомлений.
-        now = time.monotonic()
-        balance_due = force or (now - self.last_balance_scan >= self.balance_scan_interval)
-        balance = None
-        if balance_due:
-            # HUD баланса находится в отдельной зоне и читается независимо от
-            # всплывающего дохода/расхода. Раньше наличие -300$ блокировало
-            # чтение карты и наличных до исчезновения уведомления.
-            self.last_balance_scan = now
-            balance = self._read_balance(image)
-        if events:
-            # После события обновляем HUD на первом свободном кадре.
-            self.last_balance_scan = 0.0
-
-        parts = []
-        if bank_text:
-            parts.append(f"Банк OCR: {bank_text.replace(chr(10), ' | ')}")
-        if operations_text:
-            parts.append(f"Операции OCR: {operations_text.replace(chr(10), ' | ')}")
-
-        if parts:
-            diagnostic = '; '.join(parts) + f"; событий: {len(events)}; записано: {total_saved}."
-            if self.last_save_error:
-                diagnostic += f" Ошибка БД: {self.last_save_error}"
-        elif bank_signal or operations_signal:
-            diagnostic = 'Денежный значок найден, но OCR не смог прочитать сумму.'
-        else:
-            diagnostic = 'Кадр проверен за миллисекунды. Денежных уведомлений сейчас нет.'
-
-        if balance is not None:
-            diagnostic += (
-                f" Баланс распознан: карта {balance.bank:.0f}$, "
-                f"наличные {balance.cash:.0f}$."
-            )
-        elif balance_due:
-            diagnostic += ' Баланс HUD пока не распознан; сохранён снимок player_balance.png.'
-
-        combined_text = '\n'.join(text for text in (bank_text, operations_text) if text)
+    def _result_without_scan(self) -> ScanResult:
         return ScanResult(
-            text=combined_text, events=events, saved_count=total_saved,
-            regions=region_results, diagnostic_text=diagnostic, balance=balance
+            text="",
+            events=[],
+            saved_count=0,
+            regions=[],
+            diagnostic_text="Scanner v2 ожидает следующий контрольный кадр.",
+            balance=None,
+        )
+
+    def process(self, image, force: bool = False) -> ScanResult:
+        now = time.monotonic()
+        if not force and now - self.last_balance_scan < self.balance_scan_interval:
+            return self._result_without_scan()
+        self.last_balance_scan = now
+
+        crop = BALANCE_REGION.crop(image)
+        read = self.ocr.read_balance(crop)
+        if read.cash is None or read.bank is None:
+            failed_path = self._save_failed_crop(crop)
+            diagnostic = (
+                f"Scanner v2 не подтвердил баланс: {self.ocr.last_error}."
+            )
+            if failed_path:
+                diagnostic += f" Диагностика: {failed_path}."
+            return ScanResult(
+                text="",
+                events=[],
+                saved_count=0,
+                regions=[RegionResult(
+                    name="player_balance",
+                    label="Баланс персонажа",
+                    text="",
+                    changed=False,
+                    saved_count=0,
+                    image_path=failed_path,
+                )],
+                diagnostic_text=diagnostic,
+                balance=None,
+            )
+
+        current = (int(read.cash), int(read.bank))
+        if current != self.candidate:
+            self.candidate = current
+            self.candidate_hits = 1
+        else:
+            self.candidate_hits += 1
+
+        text = f"Карта: {current[1]:,}$\nНаличные: {current[0]:,}$".replace(",", " ")
+        snapshot = BalanceSnapshot(cash=float(current[0]), bank=float(current[1]))
+
+        if self.candidate_hits < self.required_confirmations:
+            return ScanResult(
+                text=text,
+                events=[],
+                saved_count=0,
+                regions=[],
+                diagnostic_text=(
+                    f"Scanner v2 увидел баланс с точностью {read.confidence:.2f}; "
+                    f"подтверждение {self.candidate_hits}/{self.required_confirmations}."
+                ),
+                balance=None,
+            )
+
+        events: list[MoneyEvent] = []
+        saved_count = 0
+
+        if self.confirmed is None:
+            # Первый подтверждённый кадр — только исходная точка, не операция.
+            self.confirmed = current
+            self.database.save_player_balance(cash=current[0], bank=current[1])
+            self.logger.info(
+                f"Scanner v2 установил начальный баланс: "
+                f"карта={current[1]}, наличные={current[0]}"
+            )
+            diagnostic = (
+                f"Scanner v2 активен. Начальный баланс подтверждён с точностью "
+                f"{read.confidence:.2f}."
+            )
+        elif current != self.confirmed:
+            old_cash, old_bank = self.confirmed
+            events = self._events_from_change(
+                old_cash=old_cash,
+                old_bank=old_bank,
+                new_cash=current[0],
+                new_bank=current[1],
+            )
+
+            # Если изменение было отклонено защитой, старый баланс не затираем.
+            cash_changed = current[0] != old_cash
+            bank_changed = current[1] != old_bank
+            if (cash_changed or bank_changed) and not events:
+                return ScanResult(
+                    text=text,
+                    events=[],
+                    saved_count=0,
+                    regions=[],
+                    diagnostic_text=(
+                        "Scanner v2 отклонил подозрительное изменение и сохранил "
+                        "предыдущий подтверждённый баланс."
+                    ),
+                    balance=BalanceSnapshot(
+                        cash=float(old_cash), bank=float(old_bank)
+                    ),
+                )
+
+            self.confirmed = current
+            self.database.save_player_balance(cash=current[0], bank=current[1])
+            saved_count = self._save_events(events)
+            diagnostic = (
+                f"Scanner v2 обновил баланс; найдено операций: {len(events)}, "
+                f"записано: {saved_count}."
+            )
+            if self.last_save_error:
+                diagnostic += f" Ошибка БД: {self.last_save_error}."
+        else:
+            # Значение не изменилось; обновление timestamp не требуется.
+            diagnostic = (
+                f"Scanner v2 читает баланс стабильно • точность {read.confidence:.2f}."
+            )
+
+        return ScanResult(
+            text=text,
+            events=events,
+            saved_count=saved_count,
+            regions=[RegionResult(
+                name="player_balance",
+                label="Баланс персонажа",
+                text=text,
+                changed=bool(events),
+                saved_count=saved_count,
+            )],
+            diagnostic_text=diagnostic,
+            balance=snapshot,
         )

@@ -16,7 +16,6 @@ PyMsgBox==2.0.1
 pyperclip==1.11.0
 PyRect==0.2.0
 PyScreeze==1.0.1
-pytesseract==0.3.13
 python-dotenv==1.2.2
 pytweening==1.2.0
 rich==15.0.0

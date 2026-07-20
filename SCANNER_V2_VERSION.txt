@@ -1,0 +1,8 @@
+Milton Manager Scanner v2 TEST 1
+Build: 2026-07-20
+Recognition: OpenCV digit templates
+Tesseract: disabled and not required
+Verified samples:
+- card 1 286 758$, cash 4 000$
+- card 1 287 058$, cash 4 000$
+- automatic card expense 300$
